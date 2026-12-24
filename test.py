@@ -21,8 +21,9 @@ class Rows(unittest.TestCase):
         for name in ("nvidia/nemotron-3.5-super-vl-120b-a12b", "nemotron-3.5-super-vl-free"):
             self.assertIs(tt.price_of(name, prices), prices["nemotron-3.5-super-vl"])
         self.assertIsNone(tt.price_of("big-pickle", prices))
+        self.assertEqual(tt.price_of("claude-haiku-5-5", {"claude-haiku-5.5": 1}), 1)
         rows = tt.add_backfill([], [{"date": "d", "source": "claude", "model": "nemotron-3.5-super-vl",
-                                     "inputTokens": 3, "outputTokens": 1}])
+                                     "inputTokens": 3, "outputTokens": 1}], prices)
         self.assertEqual(tt.reprice(rows, prices)[0]["costUsd"], 5)
 
 

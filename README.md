@@ -10,7 +10,7 @@ brew services start tokentab # sync every 5 minutes
 ```
 
 - Prices non-Claude models at OpenRouter's list price.
-- Adds usage your agent logs missed, from `~/.config/tokentab/backfill.json`.
+- Adds usage your agent logs missed, from `~/.config/tokentab/backfill*.json`.
 - Never lowers a day on your profile when local logs have been cleaned up.
 - Shows every model before sending, including routed ones (Claude Code pointed at another API).
 - No self-updating and no `npx` downloads; Homebrew handles upgrades.
