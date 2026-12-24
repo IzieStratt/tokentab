@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """tokentab: sync local AI coding agent usage to a tokenmaxxing.sh profile."""
-import argparse, collections, json, os, pathlib, platform, shutil, subprocess, sys, time, uuid, webbrowser
+import argparse, collections, json, os, pathlib, platform, re, shutil, subprocess, sys, time, uuid, webbrowser
 import urllib.parse, urllib.request
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 API = "https://api.tokenmaxxing.sh"
 CONFIG = pathlib.Path.home() / ".config/tokentab/config.json"
 OLD_CONFIG = pathlib.Path.home() / ".config/tokenmaxxing/config.json"
+PRICES = "https://openrouter.ai/api/v1/models"
+# extra usage that agent logs missed: [{"date", "source", "model", "inputTokens", ...}]
+BACKFILL = CONFIG.parent / "backfill.json"
 AGENTS = ("claude codex opencode gemini copilot hermes pi omp grok antigravity "
           "zcode amp qwen kimi kilo goose droid codebuff openclaw").split()
 UNSUPPORTED = "Run 'ccusage --help'"  # agent this ccusage version does not read
@@ -117,6 +120,59 @@ def collect():
     return [r for r in rows if r["model"] != "<synthetic>" and r["totalTokens"]], stats
 
 
+def openrouter():
+    request = urllib.request.Request(PRICES, headers={"user-agent": f"tokentab/{VERSION}"})
+    with urllib.request.urlopen(request, timeout=60) as r:
+        models = json.load(r)["data"]
+    table = {}
+    for m in models:
+        if ":" not in m["id"]:  # :free, :batch and :tee are not the list price
+            name = m["id"].split("/")[-1]
+            table[m["id"]] = table[name] = m["pricing"]
+            table.setdefault(re.sub(r"-\d+b(-a\d+b)?$", "", name), m["pricing"])
+    return table
+
+
+def price_of(model, prices):
+    """OpenRouter's list price for a model name as an agent logs it."""
+    name = re.sub(r"(-contributor)?[:-]free$", "", model)
+    for strip in ("", r"-(low|medium|high)$", r"-\d+b(-a\d+b)?$"):
+        name = re.sub(strip, "", name) if strip else name
+        found = prices.get(name) or prices.get(name.split("/")[-1])
+        if found:
+            return found
+
+
+def reprice(rows, prices):
+    """ccusage knows Claude's cache tiers best; everything else is priced by OpenRouter."""
+    for r in rows:
+        price = None if "claude" in r["model"] else price_of(r["model"], prices)
+        if price:
+            prompt = float(price["prompt"])
+            read = float(price.get("input_cache_read") or prompt)
+            write = float(price.get("input_cache_write") or prompt)
+            output = r["totalTokens"] - r["inputTokens"] - r["cacheReadTokens"] - r["cacheCreationTokens"]
+            r["costUsd"] = (r["inputTokens"] * prompt + r["cacheReadTokens"] * read
+                            + r["cacheCreationTokens"] * write
+                            + output * float(price["completion"]))
+    return rows
+
+
+def add_backfill(rows, extra):
+    index = {(r["date"], r["source"], r["model"]): r for r in rows}
+    for e in extra:
+        key = (e["date"], e["source"], e["model"])
+        row = index.get(key)
+        if row is None:
+            row = index[key] = dict.fromkeys(KINDS + ("totalTokens", "costUsd"), 0) | dict(
+                zip(("date", "source", "model"), key))
+            rows.append(row)
+        for k in KINDS:
+            row[k] += e.get(k, 0)
+            row["totalTokens"] += e.get(k, 0)
+    return rows
+
+
 def remote_totals(token):
     login_name = api("/me", token=token)["user"]["login"]
     path = f"/profiles/{urllib.parse.quote(login_name)}/daily?groupBy=model"
@@ -146,6 +202,9 @@ def table(rows):
 def sync(args):
     config = load()
     rows, stats = collect()
+    if BACKFILL.exists():
+        rows = add_backfill(rows, json.loads(BACKFILL.read_text()))
+    rows = reprice(rows, openrouter())
     rows, kept = never_lower(rows, remote_totals(config["token"]))
     if args.dry_run:
         table(rows)

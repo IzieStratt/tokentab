@@ -16,5 +16,14 @@ class Rows(unittest.TestCase):
         self.assertEqual(tt.never_lower(rows, {("d", "m"): 6}), ([], 1))
         self.assertEqual(tt.never_lower(rows, {("d", "m"): 5}), (rows, 0))
 
+    def test_openrouter_names_and_backfill(self):
+        prices = {"nemotron-3.5-super-vl": {"prompt": "1", "completion": "2"}}
+        for name in ("nvidia/nemotron-3.5-super-vl-120b-a12b", "nemotron-3.5-super-vl-free"):
+            self.assertIs(tt.price_of(name, prices), prices["nemotron-3.5-super-vl"])
+        self.assertIsNone(tt.price_of("big-pickle", prices))
+        rows = tt.add_backfill([], [{"date": "d", "source": "claude", "model": "nemotron-3.5-super-vl",
+                                     "inputTokens": 3, "outputTokens": 1}])
+        self.assertEqual(tt.reprice(rows, prices)[0]["costUsd"], 5)
+
 
 unittest.main()
