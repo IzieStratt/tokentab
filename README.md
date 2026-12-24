@@ -1,0 +1,19 @@
+# tokentab
+
+Sync your local AI coding agent usage to your [tokenmaxxing.sh](https://tokenmaxxing.sh) profile. One Python file, usage read by [ccusage](https://github.com/ccusage/ccusage).
+
+```sh
+brew install iziestratt/tap/tokentab
+tokentab login
+tokentab sync --dry-run      # per-model totals, sends nothing
+brew services start tokentab # sync every 5 minutes
+```
+
+- Never lowers a day on your profile when local logs have been cleaned up.
+- Shows every model before sending, including routed ones (Claude Code pointed at another API).
+- No self-updating and no `npx` downloads; Homebrew handles upgrades.
+- Sends only date, model, agent, token counts, cost and session counts.
+
+Coming from the `tokenmaxxing` CLI: the first run reuses its login and device, so nothing is counted twice.
+
+Unofficial client. The API protocol comes from [851-labs/tokenmaxxing](https://github.com/851-labs/tokenmaxxing) (MIT).

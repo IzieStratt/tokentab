@@ -1,0 +1,177 @@
+#!/usr/bin/env python3
+"""tokentab: sync local AI coding agent usage to a tokenmaxxing.sh profile."""
+import argparse, collections, json, os, pathlib, platform, shutil, subprocess, sys, time, uuid, webbrowser
+import urllib.parse, urllib.request
+
+VERSION = "0.1.0"
+API = "https://api.tokenmaxxing.sh"
+CONFIG = pathlib.Path.home() / ".config/tokentab/config.json"
+OLD_CONFIG = pathlib.Path.home() / ".config/tokenmaxxing/config.json"
+AGENTS = ("claude codex opencode gemini copilot hermes pi omp grok antigravity "
+          "zcode amp qwen kimi kilo goose droid codebuff openclaw").split()
+UNSUPPORTED = "Run 'ccusage --help'"  # agent this ccusage version does not read
+KINDS = ("inputTokens", "outputTokens", "cacheCreationTokens", "cacheReadTokens")
+
+
+def api(path, body=None, token=None):
+    headers = {"content-type": "application/json", "user-agent": f"tokentab/{VERSION}"}
+    if token:
+        headers["authorization"] = f"Bearer {token}"
+    data = None if body is None else json.dumps(body).encode()
+    with urllib.request.urlopen(urllib.request.Request(API + path, data, headers), timeout=90) as r:
+        return json.load(r)
+
+
+def device():
+    return {"name": platform.node()[:100] or "unknown", "arch": platform.machine(),
+            "platform": sys.platform, "version": platform.release()}
+
+
+def save(config):
+    CONFIG.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(CONFIG, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(config, f)
+
+
+def load():
+    for path in (CONFIG, OLD_CONFIG):
+        if path.exists():
+            config = json.loads(path.read_text())
+            if config.get("token"):
+                if path == OLD_CONFIG:  # keep the same device, so rows are replaced, not doubled
+                    save({k: config[k] for k in ("token", "deviceId") if k in config})
+                return config
+    sys.exit("not logged in: run `tokentab login`")
+
+
+def login(_):
+    old = json.loads(CONFIG.read_text()) if CONFIG.exists() else {}
+    device_id = old.get("deviceId") or str(uuid.uuid4())
+    d = device()
+    start = api("/cli/login/start", {
+        "deviceId": device_id, "deviceName": d["name"], "devicePlatform": d["platform"],
+        "deviceArch": d["arch"], "deviceVersion": d["version"], "flow": "device_code"})
+    print(f"Open {start['verificationUri']} and confirm code {start['userCode']}")
+    webbrowser.open(start["verificationUri"])
+    while True:
+        time.sleep(max(start["intervalSeconds"], 2))
+        poll = api("/cli/login/poll", {"deviceCode": start["deviceCode"]})
+        if poll["status"] == "complete":
+            save({"token": poll["token"], "deviceId": device_id})
+            print("logged in")
+            return
+
+
+def ccusage(agent, report):
+    exe = shutil.which("ccusage") or "/opt/homebrew/bin/ccusage"
+    cmd = [exe, agent, report, "--json", "--mode", "calculate"]
+    if report == "daily":
+        cmd.append("--breakdown")
+    run = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+    if run.returncode:
+        raise RuntimeError((run.stderr.strip().splitlines() or ["ccusage failed"])[-1])
+    out = json.loads(run.stdout or "{}")
+    return out.get(report) or out.get("sessions") or [] if isinstance(out, dict) else []
+
+
+def rows_for(agent, days):
+    """One row per (date, model), from any of ccusage's per-agent report shapes."""
+    rows = {}
+    for day in days:
+        cost = day.get("totalCost", day.get("costUSD", 0)) or 0
+        if day.get("modelBreakdowns"):
+            entries = [dict(b, model=b["modelName"]) for b in day["modelBreakdowns"]]
+        elif day.get("models"):
+            entries = [dict(v, model=k) for k, v in day["models"].items()]
+        else:
+            used = day.get("modelsUsed") or []
+            entries = [dict(day, model=used[0] if len(used) == 1 else "unknown", cost=cost)]
+        totals = [e.get("totalTokens") or sum(e.get(k, 0) for k in KINDS) for e in entries]
+        # some agents count reasoning tokens only in the day total
+        totals[0] += max(0, day.get("totalTokens", 0) - sum(totals))
+        grand = sum(totals) or 1
+        for e, total in zip(entries, totals):
+            key = (day["date"], e["model"])
+            row = rows.setdefault(key, dict.fromkeys(KINDS + ("totalTokens", "costUsd"), 0)
+                                  | {"date": key[0], "model": key[1], "source": agent})
+            for k in KINDS:
+                row[k] += e.get(k, 0)
+            row["totalTokens"] += total
+            row["costUsd"] += e["cost"] if e.get("cost") is not None else cost * total / grand
+    return list(rows.values())
+
+
+def collect():
+    rows, stats = [], []
+    for agent in AGENTS:
+        try:
+            days = ccusage(agent, "daily")
+            if not days:
+                continue
+            rows += rows_for(agent, days)
+            stats.append({"source": agent, "sessionCount": len(ccusage(agent, "session"))})
+        except (RuntimeError, subprocess.TimeoutExpired, ValueError) as error:
+            if UNSUPPORTED not in str(error):
+                print(f"warning: {agent}: {error}", file=sys.stderr)
+    return [r for r in rows if r["model"] != "<synthetic>" and r["totalTokens"]], stats
+
+
+def remote_totals(token):
+    login_name = api("/me", token=token)["user"]["login"]
+    path = f"/profiles/{urllib.parse.quote(login_name)}/daily?groupBy=model"
+    return {(d["date"], d["key"]): d["totalTokens"] for d in api(path)["days"]}
+
+
+def never_lower(rows, remote):
+    """Drop days the profile already has more of (agents delete old logs)."""
+    local = collections.Counter()
+    for r in rows:
+        local[r["date"], r["model"]] += r["totalTokens"]
+    keep = [r for r in rows if local[r["date"], r["model"]] >= remote.get((r["date"], r["model"]), 0)]
+    return keep, len(rows) - len(keep)
+
+
+def table(rows):
+    models = collections.defaultdict(lambda: [0, 0.0])
+    for r in rows:
+        models[r["model"]][0] += r["totalTokens"]
+        models[r["model"]][1] += r["costUsd"]
+    for name, (tokens, cost) in sorted(models.items(), key=lambda m: -m[1][0]):
+        print(f"{name:48} {tokens:>15,} ${cost:>10,.2f}")
+    print(f"{'total':48} {sum(m[0] for m in models.values()):>15,} "
+          f"${sum(m[1] for m in models.values()):>10,.2f}")
+
+
+def sync(args):
+    config = load()
+    rows, stats = collect()
+    rows, kept = never_lower(rows, remote_totals(config["token"]))
+    if args.dry_run:
+        table(rows)
+        print(f"dry run: {len(rows)} rows to send, {kept} left as they are on the profile")
+        return
+    upserted = 0
+    for i in range(0, len(rows), 1000):
+        body = {"device": device(), "days": rows[i:i + 1000]}
+        if i == 0:
+            body["sourceStats"] = stats
+        upserted += api("/usage/sync", body, config["token"])["upserted"]
+    print(f"{time.strftime('%F %T')} sent {len(rows)} rows, {upserted} stored, "
+          f"{kept} left as they are on the profile")
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="tokentab", description=__doc__)
+    parser.add_argument("--version", action="version", version=VERSION)
+    sub = parser.add_subparsers(required=True)
+    sub.add_parser("login", help="sign in to tokenmaxxing.sh").set_defaults(run=login)
+    s = sub.add_parser("sync", help="upload local usage")
+    s.add_argument("--dry-run", action="store_true", help="show per-model totals, send nothing")
+    s.set_defaults(run=sync)
+    args = parser.parse_args()
+    args.run(args)
+
+
+if __name__ == "__main__":
+    main()
