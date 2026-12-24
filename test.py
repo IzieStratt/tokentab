@@ -26,5 +26,12 @@ class Rows(unittest.TestCase):
                                      "inputTokens": 3, "outputTokens": 1}], prices)
         self.assertEqual(tt.reprice(rows, prices)[0]["costUsd"], 5)
 
+    def test_amp_thread(self):
+        usage = {"timestamp": "2026-01-02T12:00:00Z", "model": "accounts/x/models/glm-5p3-flash",
+                 "totalInputTokens": 100, "cacheReadInputTokens": 60, "cacheCreationInputTokens": 10,
+                 "outputTokens": 5}
+        [e] = tt.amp_usage({"messages": [{"usage": usage}, {}]})
+        self.assertEqual((e["model"], e["inputTokens"], e["outputTokens"]), ("glm-5.3-flash", 30, 5))
+
 
 unittest.main()

@@ -9,6 +9,8 @@ tokentab sync --dry-run      # per-model totals, sends nothing
 brew services start tokentab # sync every 5 minutes
 ```
 
+- Reads Amp threads through the `amp` CLI, which ccusage can't see.
+- `tokentab status` shows your profile link, totals and rank.
 - Prices non-Claude models at OpenRouter's list price.
 - Adds usage your agent logs missed, from `~/.config/tokentab/backfill*.json`.
 - Never lowers a day on your profile when local logs have been cleaned up.

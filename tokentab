@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
 """tokentab: sync local AI coding agent usage to a tokenmaxxing.sh profile."""
-import argparse, collections, json, os, pathlib, platform, re, shutil, subprocess, sys, time, uuid, webbrowser
+import argparse, collections, datetime, json, os, pathlib, platform, re, shutil, subprocess, sys, time, uuid, webbrowser
 import urllib.parse, urllib.request
 
-VERSION = "0.2.1"
+VERSION = "0.3.0"
 API = "https://api.tokenmaxxing.sh"
 CONFIG = pathlib.Path.home() / ".config/tokentab/config.json"
 OLD_CONFIG = pathlib.Path.home() / ".config/tokenmaxxing/config.json"
 PRICES = "https://openrouter.ai/api/v1/models"
 # extra usage that agent logs missed: [{"date", "source", "model", "inputTokens", ...}]
 BACKFILLS = "backfill*.json"  # next to the config file
+AMP_CACHE = CONFIG.parent / "amp-cache.json"
 AGENTS = ("claude codex opencode gemini copilot hermes pi omp grok antigravity "
-          "zcode amp qwen kimi kilo goose droid codebuff openclaw").split()
+          "zcode qwen kimi kilo goose droid codebuff openclaw").split()
 UNSUPPORTED = "Run 'ccusage --help'"  # agent this ccusage version does not read
 KINDS = ("inputTokens", "outputTokens", "cacheCreationTokens", "cacheReadTokens")
 
@@ -78,6 +79,52 @@ def ccusage(agent, report):
     return out.get(report) or out.get("sessions") or [] if isinstance(out, dict) else []
 
 
+def amp_usage(thread):
+    """(date, model) token entries from one exported Amp thread."""
+    found = {}
+    for message in thread.get("messages", []):
+        u = message.get("usage")
+        if not u:
+            continue
+        day = datetime.datetime.fromisoformat(u["timestamp"].replace("Z", "+00:00")).astimezone().date()
+        model = re.sub(r"(?<=\d)p(?=\d)", ".", u["model"].split("/")[-1].lower())
+        entry = found.setdefault((str(day), model), {"date": str(day), "source": "amp", "model": model}
+                                 | dict.fromkeys(KINDS, 0))
+        read = u.get("cacheReadInputTokens") or 0
+        write = u.get("cacheCreationInputTokens") or 0
+        entry["cacheReadTokens"] += read
+        entry["cacheCreationTokens"] += write
+        entry["inputTokens"] += max(0, (u.get("totalInputTokens") or 0) - read - write)
+        entry["outputTokens"] += u.get("outputTokens") or 0
+    return list(found.values())
+
+
+def amp():
+    """Amp keeps threads on its server: export the changed ones, remember the rest."""
+    exe = shutil.which("amp") or str(pathlib.Path.home() / ".local/bin/amp")
+    cache = json.loads(AMP_CACHE.read_text()) if AMP_CACHE.exists() else {}
+    if os.path.exists(exe):
+        def run(*args):
+            done = subprocess.run([exe, "threads", *args], capture_output=True, text=True, timeout=300)
+            if done.returncode:
+                raise RuntimeError((done.stderr.strip().splitlines() or ["amp failed"])[-1])
+            return json.loads(done.stdout)
+        try:
+            offset, page = 0, [None] * 500
+            while len(page) == 500:  # the most Amp lists at once
+                page = run("list", "--include-archived", "--limit", "500", "--offset", str(offset), "--json")
+                offset += len(page)
+                for t in page:
+                    if cache.get(t["id"], {}).get("updated") != t["updated"]:
+                        cache[t["id"]] = {"updated": t["updated"],
+                                          "usage": amp_usage(run("export", t["id"]))}
+            AMP_CACHE.parent.mkdir(parents=True, exist_ok=True)
+            AMP_CACHE.write_text(json.dumps(cache))
+        except (RuntimeError, subprocess.TimeoutExpired, ValueError, KeyError) as error:
+            print(f"warning: amp: {error}", file=sys.stderr)
+    return [e for t in cache.values() for e in t["usage"]], len(cache)
+
+
 def rows_for(agent, days):
     """One row per (date, model), from any of ccusage's per-agent report shapes."""
     rows = {}
@@ -137,7 +184,7 @@ def price_of(model, prices):
     """OpenRouter's list price for a model name as an agent logs it."""
     name = re.sub(r"(-contributor)?[:-]free$", "", model)
     name = re.sub(r"^(claude-[a-z]+-\d)-(\d)$", r"\1.\2", name)  # claude-haiku-5-5 -> 5.5
-    for strip in ("", r"-(low|medium|high)$", r"-\d+b(-a\d+b)?$"):
+    for strip in ("", r"-(low|medium|high)$", r"-\d{4}$", r"-\d+b(-a\d+b)?$"):
         name = re.sub(strip, "", name) if strip else name
         found = prices.get(name) or prices.get(name.split("/")[-1])
         if found:
@@ -191,7 +238,9 @@ def never_lower(rows, remote):
     local = collections.Counter()
     for r in rows:
         local[r["date"], r["model"]] += r["totalTokens"]
-    keep = [r for r in rows if local[r["date"], r["model"]] >= remote.get((r["date"], r["model"]), 0)]
+    # Amp rows come from our own cache, which never shrinks
+    keep = [r for r in rows if r.get("source") == "amp"
+            or local[r["date"], r["model"]] >= remote.get((r["date"], r["model"]), 0)]
     return keep, len(rows) - len(keep)
 
 
@@ -210,6 +259,10 @@ def sync(args):
     config = load()
     rows, stats = collect()
     prices = openrouter()
+    entries, threads = amp()
+    if threads:
+        rows = add_backfill(rows, entries, prices)
+        stats.append({"source": "amp", "sessionCount": threads})
     for path in sorted(CONFIG.parent.glob(BACKFILLS)):
         rows = add_backfill(rows, json.loads(path.read_text()), prices)
     rows = reprice(rows, prices)
@@ -228,6 +281,14 @@ def sync(args):
           f"{kept} left as they are on the profile")
 
 
+def status(_):
+    login_name = api("/me", token=load()["token"])["user"]["login"]
+    s = api(f"/profiles/{urllib.parse.quote(login_name)}")["stats"]
+    print(f"https://tokenmaxxing.sh/{login_name}\n"
+          f"{s['totalTokens']:,} tokens  ${s['spendUsd']:,.2f}  rank #{s['leaderboardRank']}  "
+          f"streak {s['currentStreakDays']}d\nagents: {', '.join(s['sources'])}")
+
+
 def main():
     parser = argparse.ArgumentParser(prog="tokentab", description=__doc__)
     parser.add_argument("--version", action="version", version=VERSION)
@@ -236,6 +297,7 @@ def main():
     s = sub.add_parser("sync", help="upload local usage")
     s.add_argument("--dry-run", action="store_true", help="show per-model totals, send nothing")
     s.set_defaults(run=sync)
+    sub.add_parser("status", help="show your profile link and totals").set_defaults(run=status)
     args = parser.parse_args()
     args.run(args)
 
