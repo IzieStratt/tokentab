@@ -1,5 +1,8 @@
 name: test
-on: [push, pull_request]
+on:
+  push:
+    branches: [main]
+  pull_request:
 permissions:
   contents: read
 jobs:
@@ -79,7 +82,7 @@ jobs:
           if brew services restart tokentab; then
             sleep 20
             brew services list --json
-            python3 -c 'import importlib.machinery as m, sys; t = m.SourceFileLoader("t", sys.argv[1]).load_module(); s = t.auto_sync(); print("auto_sync:", s); assert s in ("started", "scheduled"), s' "$script"
+            python3 -c 'import runpy, sys; s = runpy.run_path(sys.argv[1])["auto_sync"](); print("auto_sync:", s); assert s in ("started", "scheduled"), s' "$script"
             cat "$(brew --prefix)/var/log/tokentab.log"
             brew services stop tokentab
           else
