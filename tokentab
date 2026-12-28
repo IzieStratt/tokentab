@@ -3,7 +3,7 @@
 import argparse, collections, datetime, json, os, pathlib, platform, re, shutil, subprocess, sys, time, uuid, webbrowser
 import urllib.parse, urllib.request
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 API = "https://api.tokenmaxxing.sh"
 CONFIG = pathlib.Path.home() / ".config/tokentab/config.json"
 OLD_CONFIG = pathlib.Path.home() / ".config/tokenmaxxing/config.json"
