@@ -6,6 +6,7 @@ Sync your local AI coding agent usage to your [tokenmaxxing.sh](https://tokenmax
 brew install iziestratt/tap/tokentab
 tokentab login
 tokentab sync --dry-run      # per-model totals, sends nothing
+tokentab claude --days 7     # Claude Code cost and cache hit rate by model
 brew services start tokentab # sync every 5 minutes
 ```
 

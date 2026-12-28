@@ -255,6 +255,52 @@ def table(rows):
           f"${sum(m[1] for m in models.values()):>10,.2f}")
 
 
+def claude_models(rows):
+    """Cost and cache hit rate per Claude Code model, plus a total, dearest first."""
+    models = {}
+    for r in rows:
+        if r["source"] != "claude" or r["model"] == "<synthetic>" or not r["totalTokens"]:
+            continue
+        for name in (r["model"], "total"):
+            m = models.setdefault(name, dict.fromkeys(KINDS + ("costUsd",), 0))
+            for k in m:
+                m[k] += r[k]
+    for m in models.values():  # share of input tokens read from cache, as Claude Code counts it
+        read = m["cacheReadTokens"]
+        sent = read + m["inputTokens"] + m["cacheCreationTokens"]
+        m["cacheHit"] = read / sent if sent else None
+    return sorted(models.items(), key=lambda m: (m[0] == "total", -m[1]["costUsd"]))
+
+
+def claude(args):
+    since = str(datetime.date.today() - datetime.timedelta(days=args.days - 1)) if args.days else ""
+    try:
+        rows = rows_for("claude", ccusage("claude", "daily"))
+    except (OSError, RuntimeError, subprocess.TimeoutExpired, ValueError) as error:
+        sys.exit(f"claude: {error}")
+    extra = [e for path in sorted(CONFIG.parent.glob(BACKFILLS))
+             for e in json.loads(path.read_text()) if e["source"] == "claude"]
+    if extra:
+        rows = add_backfill(rows, extra, openrouter())
+    models = claude_models([r for r in rows if r["date"] >= since])
+    if not models:
+        sys.exit("no Claude Code usage found" + (f" since {since}" if since else ""))
+    width = max(len(name) for name, _ in models)
+    print(f"{'model':{width}}  {'cost':>10}  {'cache hit':>9}  {'input':>13}  {'output':>13}"
+          f"  {'cache read':>13}  {'cache write':>13}")
+    for name, m in models:
+        hit = "-" if m["cacheHit"] is None else f"{m['cacheHit']:.0%}"
+        money = f"${m['costUsd']:,.4f}" if m["costUsd"] < 1 else f"${m['costUsd']:,.2f}"
+        print(f"{name:{width}}  {money:>10}  {hit:>9}  " + "  ".join(
+            f"{m[k]:>13,}" for k in ("inputTokens", "outputTokens", "cacheReadTokens", "cacheCreationTokens")))
+
+
+def positive(text):
+    if int(text) < 1:
+        raise argparse.ArgumentTypeError("must be 1 or more")
+    return int(text)
+
+
 def sync(args):
     config = load()
     rows, stats = collect()
@@ -298,6 +344,9 @@ def main():
     s.add_argument("--dry-run", action="store_true", help="show per-model totals, send nothing")
     s.set_defaults(run=sync)
     sub.add_parser("status", help="show your profile link and totals").set_defaults(run=status)
+    c = sub.add_parser("claude", help="Claude Code cost and cache hit rate by model")
+    c.add_argument("--days", type=positive, help="only the last N days (default: all local logs)")
+    c.set_defaults(run=claude)
     args = parser.parse_args()
     args.run(args)
 
