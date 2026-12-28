@@ -4,12 +4,20 @@ Sync your local AI coding agent usage to your [tokenmaxxing.sh](https://tokenmax
 
 ```sh
 brew install iziestratt/tap/tokentab
-tokentab login
-tokentab sync --dry-run      # per-model totals, sends nothing
-tokentab claude --days 7     # Claude Code cost and cache hit rate by model
-brew services start tokentab # sync every 5 minutes
+tokentab                     # log in, preview, sync, turn on auto sync
 ```
 
+Tab completion for fish is installed by Homebrew (from 0.5.0).
+
+After that:
+
+```sh
+tokentab                     # your rank, totals and whether auto sync is on
+tokentab sync --dry-run      # per-model totals, sends nothing
+tokentab claude --days 7     # Claude Code cost and cache hit rate by model
+```
+
+- Nothing is sent during setup until you've seen the totals and said yes.
 - Reads Amp threads through the `amp` CLI, which ccusage can't see.
 - `tokentab status` shows your profile link, totals and rank.
 - Prices non-Claude models at OpenRouter's list price.

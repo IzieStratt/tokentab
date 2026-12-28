@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """tokentab: sync local AI coding agent usage to a tokenmaxxing.sh profile."""
-import argparse, collections, datetime, json, os, pathlib, platform, re, shutil, subprocess, sys, time, uuid, webbrowser
-import urllib.parse, urllib.request
+import argparse, collections, concurrent.futures, datetime, json, os, pathlib, platform, re, shutil, subprocess, sys, time, uuid, webbrowser
+import urllib.error, urllib.parse, urllib.request
 
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 API = "https://api.tokenmaxxing.sh"
 CONFIG = pathlib.Path.home() / ".config/tokentab/config.json"
 OLD_CONFIG = pathlib.Path.home() / ".config/tokenmaxxing/config.json"
@@ -69,6 +69,8 @@ def login(_):
 
 def ccusage(agent, report):
     exe = shutil.which("ccusage") or "/opt/homebrew/bin/ccusage"
+    if not os.path.exists(exe):
+        sys.exit("ccusage not found: run `brew install ccusage`")
     cmd = [exe, agent, report, "--json", "--mode", "calculate"]
     if report == "daily":
         cmd.append("--breakdown")
@@ -152,18 +154,27 @@ def rows_for(agent, days):
     return list(rows.values())
 
 
+def read_agent(agent):
+    """One agent's rows and session count, or nothing if it has no usage."""
+    try:
+        days = ccusage(agent, "daily")
+        if days:
+            return (rows_for(agent, days),
+                    {"source": agent, "sessionCount": len(ccusage(agent, "session"))})
+    except (RuntimeError, subprocess.TimeoutExpired, ValueError) as error:
+        if UNSUPPORTED not in str(error):
+            print(f"warning: {agent}: {error}", file=sys.stderr)
+    return [], None
+
+
 def collect():
     rows, stats = [], []
-    for agent in AGENTS:
-        try:
-            days = ccusage(agent, "daily")
-            if not days:
-                continue
-            rows += rows_for(agent, days)
-            stats.append({"source": agent, "sessionCount": len(ccusage(agent, "session"))})
-        except (RuntimeError, subprocess.TimeoutExpired, ValueError) as error:
-            if UNSUPPORTED not in str(error):
-                print(f"warning: {agent}: {error}", file=sys.stderr)
+    # one ccusage run per agent, several at once: most of the wait is startup
+    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+        for found, stat in pool.map(read_agent, AGENTS):
+            rows += found
+            if stat:
+                stats.append(stat)
     return [r for r in rows if r["model"] != "<synthetic>" and r["totalTokens"]], stats
 
 
@@ -327,18 +338,91 @@ def sync(args):
           f"{kept} left as they are on the profile")
 
 
+def brew(*args):
+    exe = shutil.which("brew")
+    return exe and subprocess.run([exe, "services", *args], capture_output=True, text=True, timeout=120)
+
+
+def auto_sync():
+    """brew's word for the background service, or None without brew."""
+    done = brew("list", "--json")
+    if not done or done.returncode:
+        return None
+    found = [s["status"] for s in json.loads(done.stdout or "[]") if s["name"] == "tokentab"]
+    return found[0] if found else None
+
+
+def ask(question):
+    try:
+        return input(f"{question} [Y/n] ").strip().lower() in ("", "y", "yes")
+    except EOFError:
+        return False
+
+
+def signed_in():
+    """True when a saved login still works."""
+    try:
+        api("/me", token=load()["token"])
+    except SystemExit:
+        return False
+    except urllib.error.HTTPError as error:
+        if error.code != 401:
+            raise
+        return False
+    return True
+
+
+def setup(args):
+    """Log in, preview, sync once, then offer to keep syncing."""
+    if not sys.stdin.isatty():
+        sys.exit("setup asks questions, so run it in a terminal")
+    if not signed_in():
+        login(args)
+    print("\nReading your local usage. This is what would be sent:\n")
+    sync(argparse.Namespace(dry_run=True))
+    if not ask("\nSend it to your tokenmaxxing.sh profile?"):
+        print("nothing sent")
+        return
+    sync(argparse.Namespace(dry_run=False))
+    if shutil.which("brew") and ask("Keep syncing every 5 minutes in the background?"):
+        done = brew("restart", "tokentab")
+        if done.returncode:
+            print(f"could not start it: {done.stderr.strip()}", file=sys.stderr)
+        else:
+            print("auto sync is on (turn it off: brew services stop tokentab)")
+    status(args)
+
+
+def home(args):
+    """Bare `tokentab`: set up the first time, show where you stand after that."""
+    if CONFIG.exists() or OLD_CONFIG.exists():
+        status(args)
+        print("commands: tokentab --help")
+    elif sys.stdin.isatty():
+        setup(args)
+    else:
+        sys.exit("not set up yet: run `tokentab setup` in a terminal")
+
+
 def status(_):
     login_name = api("/me", token=load()["token"])["user"]["login"]
     s = api(f"/profiles/{urllib.parse.quote(login_name)}")["stats"]
     print(f"https://tokenmaxxing.sh/{login_name}\n"
           f"{s['totalTokens']:,} tokens  ${s['spendUsd']:,.2f}  rank #{s['leaderboardRank']}  "
           f"streak {s['currentStreakDays']}d\nagents: {', '.join(s['sources'])}")
+    state = auto_sync()
+    if state:
+        on = state in ("started", "scheduled")
+        print(f"auto sync: {'on' if on else 'off (brew services restart tokentab)'}"
+              + (f" [{state}]" if state not in ("started", "scheduled", "none", "stopped") else ""))
 
 
 def main():
     parser = argparse.ArgumentParser(prog="tokentab", description=__doc__)
     parser.add_argument("--version", action="version", version=VERSION)
-    sub = parser.add_subparsers(required=True)
+    parser.set_defaults(run=home)
+    sub = parser.add_subparsers()
+    sub.add_parser("setup", help="log in, preview, sync and turn on auto sync").set_defaults(run=setup)
     sub.add_parser("login", help="sign in to tokenmaxxing.sh").set_defaults(run=login)
     s = sub.add_parser("sync", help="upload local usage")
     s.add_argument("--dry-run", action="store_true", help="show per-model totals, send nothing")
@@ -348,7 +432,17 @@ def main():
     c.add_argument("--days", type=positive, help="only the last N days (default: all local logs)")
     c.set_defaults(run=claude)
     args = parser.parse_args()
-    args.run(args)
+    try:
+        args.run(args)
+    except urllib.error.HTTPError as error:
+        if error.code == 401:
+            sys.exit("login expired: run `tokentab login`")
+        host = urllib.parse.urlsplit(error.url or "").netloc
+        sys.exit(f"{host} answered HTTP {error.code} {error.reason}, try again later")
+    except (urllib.error.URLError, TimeoutError) as error:
+        sys.exit(f"network problem: {getattr(error, 'reason', error)}")
+    except KeyboardInterrupt:
+        sys.exit(130)
 
 
 if __name__ == "__main__":

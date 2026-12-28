@@ -1,4 +1,5 @@
-import importlib.machinery, importlib.util, unittest
+import importlib.machinery, importlib.util, io, re, unittest
+from unittest import mock
 loader = importlib.machinery.SourceFileLoader("tt", "tokentab")
 tt = importlib.util.module_from_spec(importlib.util.spec_from_loader("tt", loader))
 loader.exec_module(tt)
@@ -44,6 +45,36 @@ class Rows(unittest.TestCase):
                  "outputTokens": 5}
         [e] = tt.amp_usage({"messages": [{"usage": usage}, {}]})
         self.assertEqual((e["model"], e["inputTokens"], e["outputTokens"]), ("glm-5.3-flash", 30, 5))
+
+    def test_collect_keeps_order_and_survives_a_broken_agent(self):
+        def fake(agent, report):
+            if agent == "codex":
+                raise RuntimeError("bad log")
+            if agent in ("claude", "kimi"):
+                return [{"date": "d", "modelsUsed": ["m"], "inputTokens": 1, "totalTokens": 1}]
+            return []
+        with mock.patch.object(tt, "ccusage", fake), mock.patch("sys.stderr", io.StringIO()) as err:
+            rows, stats = tt.collect()
+        self.assertEqual([r["source"] for r in rows], ["claude", "kimi"])
+        self.assertEqual([s["source"] for s in stats], ["claude", "kimi"])
+        self.assertIn("codex: bad log", err.getvalue())
+
+    def test_setup_sends_nothing_without_a_yes(self):
+        sent = []
+        with mock.patch.object(tt, "signed_in", lambda: True), \
+             mock.patch.object(tt, "sync", lambda a: sent.append(a.dry_run)), \
+             mock.patch.object(tt, "ask", lambda q: False), \
+             mock.patch("sys.stdin.isatty", lambda: True), mock.patch("sys.stdout", io.StringIO()):
+            tt.setup(None)
+        self.assertEqual(sent, [True])
+
+    def test_fish_completions_cover_the_cli(self):
+        script = open("tokentab").read()
+        fish = open("tokentab.fish").read()
+        commands = re.findall(r'add_parser\("([a-z-]+)"', script)
+        self.assertEqual(commands, re.findall(r"__fish_use_subcommand -a ([a-z-]+)", fish))
+        for flag in re.findall(r'add_argument\("--([a-z-]+)"', script):
+            self.assertIn(f"-l {flag} ", fish)
 
 
 unittest.main()
