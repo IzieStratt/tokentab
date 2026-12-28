@@ -17,6 +17,42 @@ UNSUPPORTED = "Run 'ccusage --help'"  # agent this ccusage version does not read
 KINDS = ("inputTokens", "outputTokens", "cacheCreationTokens", "cacheReadTokens")
 
 
+CODES = {"bold": "1", "dim": "2", "red": "31", "green": "32", "yellow": "33", "cyan": "36"}
+ISSUES = "https://github.com/IzieStratt/tokentab/issues/new"
+
+
+def paint(text, style, stream=None):
+    """Color for a person at a terminal; plain for pipes, logs and NO_COLOR."""
+    stream = stream or sys.stdout
+    if os.environ.get("NO_COLOR") or os.environ.get("TERM") == "dumb" or not stream.isatty():
+        return text
+    return f"\033[{CODES[style]}m{text}\033[0m"
+
+
+def warn(text):
+    print(paint(text, "yellow", sys.stderr), file=sys.stderr)
+
+
+def fail(text):
+    sys.exit(paint(text, "red", sys.stderr))
+
+
+def bug_url():
+    """A new issue with the version and system filled in, nothing about the user."""
+    mac = platform.mac_ver()[0]
+    system = f"macOS {mac}" if mac else f"{platform.system()} {platform.release()}"
+    body = (f"What happened:\n\n\nWhat you expected:\n\n\n---\ntokentab {VERSION}, {system} "
+            f"({platform.machine()}), Python {platform.python_version()}")
+    return f"{ISSUES}?{urllib.parse.urlencode({'body': body})}"
+
+
+def bug(_):
+    url = bug_url()
+    print(f"Report a bug here (only your version and system are filled in):\n{paint(url, 'cyan')}")
+    if sys.stdout.isatty():
+        webbrowser.open(url)
+
+
 def api(path, body=None, token=None):
     headers = {"content-type": "application/json", "user-agent": f"tokentab/{VERSION}"}
     if token:
@@ -46,7 +82,7 @@ def load():
                 if path == OLD_CONFIG:  # keep the same device, so rows are replaced, not doubled
                     save({k: config[k] for k in ("token", "deviceId") if k in config})
                 return config
-    sys.exit("not logged in: run `tokentab login`")
+    fail("not logged in: run `tokentab login`")
 
 
 def login(_):
@@ -56,21 +92,22 @@ def login(_):
     start = api("/cli/login/start", {
         "deviceId": device_id, "deviceName": d["name"], "devicePlatform": d["platform"],
         "deviceArch": d["arch"], "deviceVersion": d["version"], "flow": "device_code"})
-    print(f"Open {start['verificationUri']} and confirm code {start['userCode']}")
+    print(f"Open {paint(start['verificationUri'], 'cyan')} and confirm code "
+          f"{paint(start['userCode'], 'bold')}")
     webbrowser.open(start["verificationUri"])
     while True:
         time.sleep(max(start["intervalSeconds"], 2))
         poll = api("/cli/login/poll", {"deviceCode": start["deviceCode"]})
         if poll["status"] == "complete":
             save({"token": poll["token"], "deviceId": device_id})
-            print("logged in")
+            print(paint("logged in", "green"))
             return
 
 
 def ccusage(agent, report):
     exe = shutil.which("ccusage") or "/opt/homebrew/bin/ccusage"
     if not os.path.exists(exe):
-        sys.exit("ccusage not found: run `brew install ccusage`")
+        fail("ccusage not found: run `brew install ccusage`")
     cmd = [exe, agent, report, "--json", "--mode", "calculate"]
     if report == "daily":
         cmd.append("--breakdown")
@@ -123,7 +160,7 @@ def amp():
             AMP_CACHE.parent.mkdir(parents=True, exist_ok=True)
             AMP_CACHE.write_text(json.dumps(cache))
         except (RuntimeError, subprocess.TimeoutExpired, ValueError, KeyError) as error:
-            print(f"warning: amp: {error}", file=sys.stderr)
+            warn(f"warning: amp: {error}")
     return [e for t in cache.values() for e in t["usage"]], len(cache)
 
 
@@ -163,7 +200,7 @@ def read_agent(agent):
                     {"source": agent, "sessionCount": len(ccusage(agent, "session"))})
     except (RuntimeError, subprocess.TimeoutExpired, ValueError) as error:
         if UNSUPPORTED not in str(error):
-            print(f"warning: {agent}: {error}", file=sys.stderr)
+            warn(f"warning: {agent}: {error}")
     return [], None
 
 
@@ -261,9 +298,9 @@ def table(rows):
         models[r["model"]][0] += r["totalTokens"]
         models[r["model"]][1] += r["costUsd"]
     for name, (tokens, cost) in sorted(models.items(), key=lambda m: -m[1][0]):
-        print(f"{name:48} {tokens:>15,} ${cost:>10,.2f}")
-    print(f"{'total':48} {sum(m[0] for m in models.values()):>15,} "
-          f"${sum(m[1] for m in models.values()):>10,.2f}")
+        print(f"{paint(f'{name:48}', 'cyan')} {tokens:>15,} {paint(f'${cost:>10,.2f}', 'green')}")
+    print(paint(f"{'total':48} {sum(m[0] for m in models.values()):>15,} "
+                f"${sum(m[1] for m in models.values()):>10,.2f}", "bold"))
 
 
 def claude_models(rows):
@@ -288,21 +325,22 @@ def claude(args):
     try:
         rows = rows_for("claude", ccusage("claude", "daily"))
     except (OSError, RuntimeError, subprocess.TimeoutExpired, ValueError) as error:
-        sys.exit(f"claude: {error}")
+        fail(f"claude: {error}")
     extra = [e for path in sorted(CONFIG.parent.glob(BACKFILLS))
              for e in json.loads(path.read_text()) if e["source"] == "claude"]
     if extra:
         rows = add_backfill(rows, extra, openrouter())
     models = claude_models([r for r in rows if r["date"] >= since])
     if not models:
-        sys.exit("no Claude Code usage found" + (f" since {since}" if since else ""))
+        fail("no Claude Code usage found" + (f" since {since}" if since else ""))
     width = max(len(name) for name, _ in models)
-    print(f"{'model':{width}}  {'cost':>10}  {'cache hit':>9}  {'input':>13}  {'output':>13}"
-          f"  {'cache read':>13}  {'cache write':>13}")
+    print(paint(f"{'model':{width}}  {'cost':>10}  {'cache hit':>9}  {'input':>13}  {'output':>13}"
+                f"  {'cache read':>13}  {'cache write':>13}", "bold"))
     for name, m in models:
         hit = "-" if m["cacheHit"] is None else f"{m['cacheHit']:.0%}"
         money = f"${m['costUsd']:,.4f}" if m["costUsd"] < 1 else f"${m['costUsd']:,.2f}"
-        print(f"{name:{width}}  {money:>10}  {hit:>9}  " + "  ".join(
+        label = paint(f"{name:{width}}", "bold" if name == "total" else "cyan")
+        print(f"{label}  {paint(f'{money:>10}', 'green')}  {hit:>9}  " + "  ".join(
             f"{m[k]:>13,}" for k in ("inputTokens", "outputTokens", "cacheReadTokens", "cacheCreationTokens")))
 
 
@@ -326,7 +364,8 @@ def sync(args):
     rows, kept = never_lower(rows, remote_totals(config["token"]))
     if args.dry_run:
         table(rows)
-        print(f"dry run: {len(rows)} rows to send, {kept} left as they are on the profile")
+        print(paint(f"dry run: {len(rows)} rows to send, {kept} left as they are on the profile",
+                    "yellow"))
         return
     upserted = 0
     for i in range(0, len(rows), 1000):
@@ -334,8 +373,8 @@ def sync(args):
         if i == 0:
             body["sourceStats"] = stats
         upserted += api("/usage/sync", body, config["token"])["upserted"]
-    print(f"{time.strftime('%F %T')} sent {len(rows)} rows, {upserted} stored, "
-          f"{kept} left as they are on the profile")
+    print(f"{paint(time.strftime('%F %T'), 'dim')} {paint(f'sent {len(rows)} rows', 'green')}, "
+          f"{upserted} stored, {kept} left as they are on the profile")
 
 
 def brew(*args):
@@ -354,7 +393,7 @@ def auto_sync():
 
 def ask(question):
     try:
-        return input(f"{question} [Y/n] ").strip().lower() in ("", "y", "yes")
+        return input(f"{paint(question, 'bold')} [Y/n] ").strip().lower() in ("", "y", "yes")
     except EOFError:
         return False
 
@@ -375,21 +414,21 @@ def signed_in():
 def setup(args):
     """Log in, preview, sync once, then offer to keep syncing."""
     if not sys.stdin.isatty():
-        sys.exit("setup asks questions, so run it in a terminal")
+        fail("setup asks questions, so run it in a terminal")
     if not signed_in():
         login(args)
-    print("\nReading your local usage. This is what would be sent:\n")
+    print(paint("\nReading your local usage. This is what would be sent:\n", "bold"))
     sync(argparse.Namespace(dry_run=True))
     if not ask("\nSend it to your tokenmaxxing.sh profile?"):
-        print("nothing sent")
+        print(paint("nothing sent", "yellow"))
         return
     sync(argparse.Namespace(dry_run=False))
     if shutil.which("brew") and ask("Keep syncing every 5 minutes in the background?"):
         done = brew("restart", "tokentab")
         if done.returncode:
-            print(f"could not start it: {done.stderr.strip()}", file=sys.stderr)
+            warn(f"could not start it: {done.stderr.strip()}")
         else:
-            print("auto sync is on (turn it off: brew services stop tokentab)")
+            print(paint("auto sync is on", "green") + " (turn it off: brew services stop tokentab)")
     status(args)
 
 
@@ -401,19 +440,22 @@ def home(args):
     elif sys.stdin.isatty():
         setup(args)
     else:
-        sys.exit("not set up yet: run `tokentab setup` in a terminal")
+        fail("not set up yet: run `tokentab setup` in a terminal")
 
 
 def status(_):
     login_name = api("/me", token=load()["token"])["user"]["login"]
     s = api(f"/profiles/{urllib.parse.quote(login_name)}")["stats"]
-    print(f"https://tokenmaxxing.sh/{login_name}\n"
-          f"{s['totalTokens']:,} tokens  ${s['spendUsd']:,.2f}  rank #{s['leaderboardRank']}  "
+    spend = paint(f"${s['spendUsd']:,.2f}", "green")
+    rank = paint(f"rank #{s['leaderboardRank']}", "bold")
+    print(f"{paint(f'https://tokenmaxxing.sh/{login_name}', 'cyan')}\n"
+          f"{s['totalTokens']:,} tokens  {spend}  {rank}  "
           f"streak {s['currentStreakDays']}d\nagents: {', '.join(s['sources'])}")
     state = auto_sync()
     if state:
         on = state in ("started", "scheduled")
-        print(f"auto sync: {'on' if on else 'off (brew services restart tokentab)'}"
+        print("auto sync: " + (paint("on", "green") if on else
+                               paint("off", "yellow") + " (brew services restart tokentab)")
               + (f" [{state}]" if state not in ("started", "scheduled", "none", "stopped") else ""))
 
 
@@ -431,18 +473,25 @@ def main():
     c = sub.add_parser("claude", help="Claude Code cost and cache hit rate by model")
     c.add_argument("--days", type=positive, help="only the last N days (default: all local logs)")
     c.set_defaults(run=claude)
+    sub.add_parser("bug", help="report a bug on GitHub").set_defaults(run=bug)
     args = parser.parse_args()
     try:
         args.run(args)
     except urllib.error.HTTPError as error:
         if error.code == 401:
-            sys.exit("login expired: run `tokentab login`")
+            fail("login expired: run `tokentab login`")
         host = urllib.parse.urlsplit(error.url or "").netloc
-        sys.exit(f"{host} answered HTTP {error.code} {error.reason}, try again later")
+        fail(f"{host} answered HTTP {error.code} {error.reason}, try again later\n"
+             "keeps happening? run `tokentab bug`")
     except (urllib.error.URLError, TimeoutError) as error:
-        sys.exit(f"network problem: {getattr(error, 'reason', error)}")
+        fail(f"network problem: {getattr(error, 'reason', error)}")
     except KeyboardInterrupt:
         sys.exit(130)
+    except Exception as error:
+        if os.environ.get("TOKENTAB_DEBUG"):
+            raise
+        fail(f"tokentab hit a bug: {type(error).__name__}: {error}\n"
+             f"report it: {bug_url()}\n(TOKENTAB_DEBUG=1 shows the full trace)")
 
 
 if __name__ == "__main__":

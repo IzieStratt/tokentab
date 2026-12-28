@@ -17,6 +17,8 @@ tokentab sync --dry-run      # per-model totals, sends nothing
 tokentab claude --days 7     # Claude Code cost and cache hit rate by model
 ```
 
+- Colors in a terminal only; set `NO_COLOR` to turn them off.
+- Found a bug? `tokentab bug` opens a GitHub issue with just your version and system filled in.
 - Nothing is sent during setup until you've seen the totals and said yes.
 - Reads Amp threads through the `amp` CLI, which ccusage can't see.
 - `tokentab status` shows your profile link, totals and rank.

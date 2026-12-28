@@ -5,6 +5,7 @@ complete -c tokentab -n __fish_use_subcommand -a login -d 'sign in to tokenmaxxi
 complete -c tokentab -n __fish_use_subcommand -a sync -d 'upload local usage'
 complete -c tokentab -n __fish_use_subcommand -a status -d 'profile link, totals and rank'
 complete -c tokentab -n __fish_use_subcommand -a claude -d 'Claude Code cost and cache hit rate'
+complete -c tokentab -n __fish_use_subcommand -a bug -d 'report a bug on GitHub'
 complete -c tokentab -s h -l help -d 'show help'
 complete -c tokentab -n __fish_use_subcommand -l version -d 'show version'
 complete -c tokentab -n '__fish_seen_subcommand_from sync' -l dry-run -d 'show totals, send nothing'
