@@ -1,4 +1,4 @@
-import importlib.machinery, importlib.util, io, re, unittest
+import importlib.machinery, importlib.util, io, re, unittest, urllib.parse
 from unittest import mock
 loader = importlib.machinery.SourceFileLoader("tt", "tokentab")
 tt = importlib.util.module_from_spec(importlib.util.spec_from_loader("tt", loader))
@@ -75,6 +75,23 @@ class Rows(unittest.TestCase):
         self.assertEqual(commands, re.findall(r"__fish_use_subcommand -a ([a-z-]+)", fish))
         for flag in re.findall(r'add_argument\("--([a-z-]+)"', script):
             self.assertIn(f"-l {flag} ", fish)
+
+    def test_color_only_for_a_terminal(self):
+        tty = type("Tty", (), {"isatty": lambda self: True})()
+        with mock.patch.dict("os.environ", {"TERM": "xterm"}, clear=True):
+            self.assertIn("\033[32m", tt.paint("ok", "green", tty))
+            self.assertEqual(tt.paint("ok", "green", io.StringIO()), "ok")
+        with mock.patch.dict("os.environ", {"NO_COLOR": "1"}):
+            self.assertEqual(tt.paint("ok", "green", tty), "ok")
+
+    def test_bug_report_has_only_version_and_system(self):
+        url = urllib.parse.urlsplit(tt.bug_url())
+        query = urllib.parse.parse_qs(url.query)
+        self.assertEqual(list(query), ["body"])
+        body = query["body"][0]
+        self.assertIn(f"tokentab {tt.VERSION}", body)
+        self.assertNotIn(str(tt.pathlib.Path.home()), body)
+        self.assertNotIn(tt.platform.node() or "no-host-name", body)
 
 
 unittest.main()
