@@ -1,0 +1,88 @@
+name: test
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  brew:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      CCUSAGE_TELEMETRY_DISABLED: "1"
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_REQUIRE_TAP_TRUST: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: unit tests
+        run: python3 test.py
+      - name: install this commit with brew, using the tap's formula
+        run: |
+          [ -x "$(command -v brew)" ] || eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
+          brew tap-new ci/tap --no-git
+          formula="$(brew --repository ci/tap)/Formula/tokentab.rb"
+          url="https://github.com/$GITHUB_REPOSITORY/archive/$GITHUB_SHA.tar.gz"
+          sum=$(curl -fsSL "$url" | shasum -a 256 | cut -d' ' -f1)
+          version=$(python3 tokentab --version)
+          curl -fsSL https://raw.githubusercontent.com/IzieStratt/homebrew-tap/main/Formula/tokentab.rb |
+            sed -e "s|^  url .*|  url \"$url\"\n  version \"$version\"|" -e "s|^  sha256 .*|  sha256 \"$sum\"|" > "$formula"
+          grep -q fish_completion "$formula" ||
+            sed -i.bak 's|^    bin.install "tokentab"$|    bin.install "tokentab"\n    fish_completion.install "tokentab.fish"|' "$formula"
+          brew install ci/tap/tokentab
+          brew test ci/tap/tokentab
+          dirname "$(command -v brew)" >> "$GITHUB_PATH"
+      - name: fish completes commands and flags
+        run: |
+          [ -x "$(command -v fish)" ] || brew install fish
+          test -f "$(brew --prefix)/share/fish/vendor_completions.d/tokentab.fish"
+          try() { XDG_DATA_DIRS="$(brew --prefix)/share" fish -c "complete -C '$1'" | tee /dev/stderr | grep -q -- "$2"; }
+          try "tokentab s" "^setup"
+          try "tokentab " "^claude"
+          try "tokentab sync --d" "^--dry-run"
+          try "tokentab claude --d" "^--days"
+      - name: read real ccusage output from sample logs
+        run: |
+          now=$(date -u +%Y-%m-%dT12:00:00Z)
+          mkdir -p ~/.claude/projects/p ~/.codex/sessions/ci
+          echo '{"type":"assistant","timestamp":"'$now'","sessionId":"s","requestId":"r","message":{"id":"m","model":"claude-opus-4-1","usage":{"input_tokens":100,"output_tokens":50,"cache_creation_input_tokens":200,"cache_read_input_tokens":300}}}' > ~/.claude/projects/p/s.jsonl
+          echo '{"timestamp":"'$now'","type":"turn_context","payload":{"model":"gpt-5"}}' > ~/.codex/sessions/ci/rollout-a.jsonl
+          echo '{"timestamp":"'$now'","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":1000,"cached_input_tokens":400,"output_tokens":200,"total_tokens":1200},"total_token_usage":{"input_tokens":1000,"cached_input_tokens":400,"output_tokens":200,"total_tokens":1200}}}}' >> ~/.codex/sessions/ci/rollout-a.jsonl
+          tokentab claude
+          git show origin/main:tokentab > /tmp/main-tokentab
+          cat > /tmp/compare.py <<'PY'
+          import importlib.machinery, importlib.util, shutil, sys, time
+          def load(name, path):
+              loader = importlib.machinery.SourceFileLoader(name, path)
+              module = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, loader))
+              loader.exec_module(module)
+              return module
+          results = []
+          for name, path in (("main", "/tmp/main-tokentab"), ("this", shutil.which("tokentab"))):
+              module = load(name, path)
+              start = time.time()
+              results.append(module.collect())
+              print(f"{name}: read in {time.time() - start:.1f}s, {len(results[-1][0])} rows")
+          assert results[0] == results[1] and results[1][0], "rows differ from main"
+          PY
+          python3 /tmp/compare.py
+      - name: first run and background service
+        run: |
+          tokentab < /dev/null && exit 1
+          tokentab --help
+          script="$(brew --prefix tokentab)/bin/tokentab"
+          # stand in for a signed-in sync, so the service has something that succeeds
+          chmod u+w "$script"
+          sed -i.bak 's/^def sync(args):$/def sync(args):\n    return print("synced")/' "$script"
+          if brew services restart tokentab; then
+            sleep 20
+            brew services list --json
+            python3 -c 'import importlib.machinery as m, sys; t = m.SourceFileLoader("t", sys.argv[1]).load_module(); s = t.auto_sync(); print("auto_sync:", s); assert s in ("started", "scheduled"), s' "$script"
+            cat "$(brew --prefix)/var/log/tokentab.log"
+            brew services stop tokentab
+          else
+            echo "brew services unavailable on this runner"
+            [ "$RUNNER_OS" != macOS ]
+          fi
