@@ -48,7 +48,7 @@ def bug_url():
 
 def bug(_):
     url = bug_url()
-    print(f"Report a bug here (only your version and system are filled in):\n{paint(url, 'cyan')}")
+    print(f"Report a bug (only your version and system are filled in):\n{paint(url, 'cyan')}")
     if sys.stdout.isatty():
         webbrowser.open(url)
 
@@ -417,7 +417,7 @@ def setup(args):
         fail("setup asks questions, so run it in a terminal")
     if not signed_in():
         login(args)
-    print(paint("\nReading your local usage. This is what would be sent:\n", "bold"))
+    print(paint("\nReading local usage. This would be sent:\n", "bold"))
     sync(argparse.Namespace(dry_run=True))
     if not ask("\nSend it to your tokenmaxxing.sh profile?"):
         print(paint("nothing sent", "yellow"))
